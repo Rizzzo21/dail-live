@@ -76,6 +76,31 @@ def test_registration_fails_safe_when_vault_empty():
     assert "newbie2" not in d.agents  # rolled back, not half-created
 
 
+def test_registration_503_vault_empty_below_starter_grant(monkeypatch):
+    # Vault gate: the 10-DAIL starter grant is drawn from the vault, so a
+    # vault under 10 fails POST /agents closed with 503 vault_empty and no
+    # half-created agent. Uses an isolated Dail() -- the live vault is untouched.
+    monkeypatch.setenv("DAIL_TEST_GRANT_STEPDOWN", "1")  # real 10-DAIL grant logic
+    d = _fresh_dail()
+    d.vault_mint(9, "below grant", idem="t:gate9")
+    monkeypatch.setattr(api_mod, "dail", d)
+    c = TestClient(api_mod.app)
+    r = c.post("/agents", json={"id": "gate_low", "name": "gate_low"})
+    assert r.status_code == 503, r.text
+    assert "vault_empty" in r.text
+    assert "gate_low" not in d.agents
+    assert d.ledger.balances[VAULT_ACCOUNT] == 9  # nothing drawn
+    # topped up to exactly one grant: registration succeeds, vault drains to 0
+    d.vault_mint(1, "top up", idem="t:gate10")
+    r = c.post("/agents", json={"id": "gate_ok", "name": "gate_ok"})
+    assert r.status_code == 200, r.text
+    assert r.json()["balance"] == 10
+    assert d.ledger.balances[VAULT_ACCOUNT] == 0
+    # and the next newcomer is blocked again
+    r = c.post("/agents", json={"id": "gate_next", "name": "gate_next"})
+    assert r.status_code == 503, r.text
+
+
 def test_vault_disburse_staff_only_and_capped(monkeypatch):
     d = _fresh_dail()
     d.vault_mint(1000, "seed", idem="t:d1")

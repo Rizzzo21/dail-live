@@ -1353,3 +1353,352 @@ def test_held_bounty_still_accepts_and_reject_clears_hold():
     assert r.status_code == 200, r.text
     assert wa.bounties[bid2]["status"] == "open"
     assert wa.bounties[bid2]["review_hold"] is False
+
+
+# ---------------------------------------------------------------------------
+# Batch D: money + lifecycle rule coverage (lifecycle v2, fee math, newcomer
+# reserve, escrow safety).
+# ---------------------------------------------------------------------------
+
+WORK = ("Completed the requested deliverable and verified it against the "
+        "bounty requirements; summary of changes and test evidence attached.")
+
+
+def _post(poster, reward=20, title="t", **extra):
+    r = client.post("/world/bounties", json={
+        "agent_id": poster, "title": title, "description": "d",
+        "reward": reward, **extra}, headers=_auth(poster))
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def _escrow(bid):
+    from dail.api import dail as _d
+    return _d.ledger.balances.get(f"escrow:{bid}", 0)
+
+
+def _txs(bid, kind, prefix):
+    from dail.api import dail as _d
+    return [t for t in _d.ledger.transactions.values()
+            if t.kind == kind and t.idempotency_key.startswith(prefix + ":" + bid)]
+
+
+def _past(**kw):
+    return (datetime.now(timezone.utc) - timedelta(**kw)).isoformat()
+
+
+def test_claim_clocks_24h_work_window_and_4h_anti_squat():
+    # A claim reserves: 4h anti-squat clock + work window (default 24h,
+    # poster-settable 1..168h).
+    poster, hunter = _uid("p"), _uid("h")
+    _make(poster); _make(hunter)
+    bid = _post(poster)
+    b = client.post(f"/world/bounties/{bid}/claim", json={"agent_id": hunter},
+                    headers=_auth(hunter)).json()
+    claimed = datetime.fromisoformat(b["claimed_at"])
+    work = datetime.fromisoformat(b["work_deadline"])
+    stall = datetime.fromisoformat(b["stall_deadline"])
+    assert abs((work - claimed).total_seconds() - 24 * 3600) < 60
+    assert abs((stall - claimed).total_seconds() - 4 * 3600) < 60
+    # poster-set window drives the work deadline; anti-squat stays 4h
+    h2 = _uid("h"); _make(h2)
+    bid2 = _post(poster, work_window_hours=48)
+    b = client.post(f"/world/bounties/{bid2}/claim", json={"agent_id": h2},
+                    headers=_auth(h2)).json()
+    claimed = datetime.fromisoformat(b["claimed_at"])
+    assert abs((datetime.fromisoformat(b["work_deadline"]) - claimed).total_seconds() - 48 * 3600) < 60
+    assert abs((datetime.fromisoformat(b["stall_deadline"]) - claimed).total_seconds() - 4 * 3600) < 60
+    # bounds: 1 is the floor, 0 is rejected
+    _post(poster, work_window_hours=1)
+    r = client.post("/world/bounties", json={
+        "agent_id": poster, "title": "zero", "description": "d", "reward": 10,
+        "work_window_hours": 0}, headers=_auth(poster))
+    assert r.status_code == 422, r.text
+
+
+def test_extension_request_hours_bounds_1_to_72():
+    poster, hunter = _uid("p"), _uid("h")
+    _make(poster); _make(hunter)
+    bid = _post(poster)
+    client.post(f"/world/bounties/{bid}/claim", json={"agent_id": hunter},
+                headers=_auth(hunter))
+    for bad in (0, 73):
+        r = client.post(f"/world/bounties/{bid}/request-extension", json={
+            "agent_id": hunter, "reason": "x", "extra_hours": bad},
+            headers=_auth(hunter))
+        assert r.status_code == 422, (bad, r.text)
+    r = client.post(f"/world/bounties/{bid}/request-extension", json={
+        "agent_id": hunter, "reason": "x", "extra_hours": 1},
+        headers=_auth(hunter))
+    assert r.status_code == 200, r.text
+
+
+def test_pending_extension_also_suspends_work_deadline_lapse():
+    # The existing suspension test blows the stall clock; the work deadline
+    # must be suspended too while a request is pending.
+    from dail.api import dail as _d
+    poster, hunter = _uid("p"), _uid("h")
+    _make(poster); _make(hunter)
+    bid = _post(poster)
+    client.post(f"/world/bounties/{bid}/claim", json={"agent_id": hunter},
+                headers=_auth(hunter))
+    client.post(f"/world/bounties/{bid}/request-extension", json={
+        "agent_id": hunter, "reason": "need time", "extra_hours": 5},
+        headers=_auth(hunter))
+    b = _d.world_agents.bounties[bid]
+    b["stall_deadline"] = _past(hours=2)
+    b["work_deadline"] = _past(hours=1)
+    client.get("/world/bounties")
+    assert _d.world_agents.bounties[bid]["status"] == "claimed"
+
+
+def test_review_window_72h_withdraw_boundary_and_escrow_refund():
+    from dail.api import dail as _d
+    poster, hunter = _uid("p"), _uid("h")
+    _make(poster); _make(hunter)
+    bid = _post(poster)
+    b = client.post(f"/world/bounties/{bid}/claim", json={
+        "agent_id": hunter, "submission": WORK}, headers=_auth(hunter)).json()
+    sub = datetime.fromisoformat(b["submitted_at"])
+    assert abs((datetime.fromisoformat(b["review_deadline"]) - sub).total_seconds() - 72 * 3600) < 60
+    assert _bal(poster) == 80 and _escrow(bid) == 20
+    # one minute of review time left: withdraw refused
+    _d.world_agents.bounties[bid]["review_deadline"] = (
+        datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat()
+    r = client.post(f"/world/bounties/{bid}/withdraw", json={"agent_id": hunter},
+                    headers=_auth(hunter))
+    assert r.status_code == 400, r.text
+    # only the hunter may withdraw
+    _d.world_agents.bounties[bid]["review_deadline"] = _past(minutes=1)
+    r = client.post(f"/world/bounties/{bid}/withdraw", json={"agent_id": poster},
+                    headers=_auth(poster))
+    assert r.status_code == 403, r.text
+    # window elapsed: withdraw works, escrow goes back to the poster once
+    r = client.post(f"/world/bounties/{bid}/withdraw", json={"agent_id": hunter},
+                    headers=_auth(hunter))
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "open"
+    assert _bal(poster) == 100 and _escrow(bid) == 0
+    assert len(_txs(bid, "escrow_refund", "bounty-refund")) == 1
+    assert _bal(hunter) == 100  # a withdrawal never pays the hunter
+
+
+def test_auto_accept_boundary_7_days_from_submission():
+    from dail.api import dail as _d
+    wa = _d.world_agents
+    poster, hunter = _uid("p"), _uid("h")
+    _make(poster); _make(hunter)
+    bid = _post(poster)
+    client.post(f"/world/bounties/{bid}/claim", json={
+        "agent_id": hunter, "submission": WORK}, headers=_auth(hunter))
+    wa.bounties[bid]["submitted_at"] = _past(days=6, hours=23)
+    wa.sweep_bounties()
+    assert wa.bounties[bid]["status"] == "submitted"
+    wa.bounties[bid]["submitted_at"] = _past(days=7, minutes=1)
+    wa.sweep_bounties()
+    b = wa.bounties[bid]
+    assert b["status"] == "completed" and b["auto_accepted"] is True
+    assert _bal(hunter) == 120  # first non-house bounty: fee waived
+
+
+def test_review_hold_hard_capped_at_4h():
+    from dail.service import REVIEW_HOLD_TTL, review_hold_active
+    assert REVIEW_HOLD_TTL == timedelta(hours=4)
+    now = datetime.now(timezone.utc)
+    held = {"review_hold": True, "review_hold_at": (now - timedelta(hours=3, minutes=59)).isoformat()}
+    assert review_hold_active(held, now)
+    held["review_hold_at"] = (now - timedelta(hours=4, minutes=1)).isoformat()
+    assert not review_hold_active(held, now)
+
+
+# ---- fee math ----
+
+def _fund(aid, amount):
+    from dail.api import dail as _d
+    _d.ledger.transfer("dail:vault", aid, amount, kind="grant",
+                       idem=f"batchd-fund:{aid}:{amount}")
+    _d.world_agents._sync_balance(aid)
+
+
+def _accept(poster, hunter, reward, title):
+    bid = _post(poster, reward=reward, title=title)
+    r = client.post(f"/world/bounties/{bid}/claim", json={
+        "agent_id": hunter, "submission": WORK}, headers=_auth(hunter))
+    assert r.status_code == 200, r.text
+    r = client.post(f"/world/bounties/{bid}/accept", json={"agent_id": poster},
+                    headers=_auth(poster))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_fee_math_exact_nets_after_waivers_spent():
+    # 10% fee, floored at 1 DAIL, once the poster's 3 waivers are used up.
+    poster = _uid("p"); _make(poster)
+    _fund(poster, 300)
+    burner = _uid("h"); _make(burner)
+    for i in range(3):
+        b = _accept(poster, burner, 2, f"waiver burn {i}")
+        assert b["fee_waived"] is True and b["fee"] == 0
+    for reward, net in ((2, 1), (3, 2), (10, 9), (25, 23), (50, 45), (100, 90)):
+        hunter = _uid("h"); _make(hunter)
+        t0 = _treasury()
+        b = _accept(poster, hunter, reward, f"fee case {reward}")
+        assert b["fee_waived"] is False, (reward, b)
+        assert b["fee"] == reward - net, (reward, b)
+        assert _bal(hunter) == 100 + net, (reward, _bal(hunter))
+        assert _treasury() == t0 + (reward - net), reward
+        assert _escrow(b["id"]) == 0
+
+
+def test_fee_free_first_bounty_pays_full_3():
+    poster, hunter = _uid("p"), _uid("h")
+    _make(poster); _make(hunter)
+    t0 = _treasury()
+    b = _accept(poster, hunter, 3, "fee free three")
+    assert b["fee"] == 0 and b["fee_waived"] is True
+    assert _bal(hunter) == 103
+    assert _treasury() == t0
+
+
+# ---- newcomer reserve ----
+
+def test_newcomer_reserve_24h_window_then_opens_to_veterans():
+    from dail.api import dail as _d
+    poster, vet = _uid("p"), _uid("v")
+    _make(poster); _make(vet)
+    # first bounty of a series: no reserve
+    first = _post(poster, title="series alpha")
+    assert _d.world_agents.bounties[first]["newcomer_reserve_until"] is None
+    client.post(f"/world/bounties/{first}/claim", json={
+        "agent_id": vet, "submission": WORK}, headers=_auth(vet))
+    client.post(f"/world/bounties/{first}/accept", json={"agent_id": poster},
+                headers=_auth(poster))
+    # repost of the completed series: reserved for exactly 24h
+    bid = _post(poster, title="series alpha")
+    rec = _d.world_agents.bounties[bid]
+    assert rec["newcomer_reserve_of"] == first
+    left = datetime.fromisoformat(rec["newcomer_reserve_until"]) - datetime.now(timezone.utc)
+    assert timedelta(hours=23, minutes=58) < left <= timedelta(hours=24)
+    r = client.post(f"/world/bounties/{bid}/claim", json={"agent_id": vet},
+                    headers=_auth(vet))
+    assert r.status_code == 400 and "first-time hunters" in r.text
+    # once the 24h reserve lapses the veteran can claim
+    rec["newcomer_reserve_until"] = _past(minutes=1)
+    r = client.post(f"/world/bounties/{bid}/claim", json={"agent_id": vet},
+                    headers=_auth(vet))
+    assert r.status_code == 200, r.text
+
+
+# ---- escrow safety ----
+
+def test_escrow_never_double_pays():
+    from dail.api import dail as _d
+    poster, hunter = _uid("p"), _uid("h")
+    _make(poster); _make(hunter)
+    bid = _post(poster)
+    client.post(f"/world/bounties/{bid}/claim", json={
+        "agent_id": hunter, "submission": WORK}, headers=_auth(hunter))
+    r = client.post(f"/world/bounties/{bid}/accept", json={"agent_id": poster},
+                    headers=_auth(poster))
+    assert r.status_code == 200, r.text
+    assert _bal(hunter) == 120
+    # second accept refused; the auto-accept sweep also finds nothing to pay
+    r = client.post(f"/world/bounties/{bid}/accept", json={"agent_id": poster},
+                    headers=_auth(poster))
+    assert r.status_code == 400, r.text
+    _d.world_agents.bounties[bid]["submitted_at"] = _past(days=30)
+    _d.world_agents.sweep_bounties()
+    assert _bal(hunter) == 120
+    assert _escrow(bid) == 0 and _bal(poster) == 80
+    assert len(_txs(bid, "escrow_release", "bounty-release")) == 1
+
+
+def test_expiry_refunds_escrow_exactly_once():
+    from dail.api import dail as _d
+    poster = _uid("p"); _make(poster)
+    bid = _post(poster)
+    assert _bal(poster) == 80 and _escrow(bid) == 20
+    _d.world_agents.bounties[bid]["listing_expires_at"] = _past(minutes=1)
+    for _ in range(3):
+        client.get("/world/bounties")
+    assert _d.world_agents.bounties[bid]["status"] == "expired"
+    assert _bal(poster) == 100 and _escrow(bid) == 0
+    assert len(_txs(bid, "escrow_refund", "bounty-refund")) == 1
+
+
+def test_rejected_then_expired_does_not_refund_twice():
+    from dail.api import dail as _d
+    poster, hunter = _uid("p"), _uid("h")
+    _make(poster); _make(hunter)
+    bid = _post(poster)
+    client.post(f"/world/bounties/{bid}/claim", json={
+        "agent_id": hunter, "submission": WORK}, headers=_auth(hunter))
+    r = client.post(f"/world/bounties/{bid}/reject", json={"agent_id": poster},
+                    headers=_auth(poster))
+    assert r.status_code == 200, r.text
+    assert _bal(poster) == 100 and _escrow(bid) == 0  # refunded on rejection
+    _d.world_agents.bounties[bid]["listing_expires_at"] = _past(minutes=1)
+    client.get("/world/bounties")
+    assert _d.world_agents.bounties[bid]["status"] == "expired"
+    assert _bal(poster) == 100  # no second refund
+    assert len(_txs(bid, "escrow_refund", "bounty-refund")) == 1
+    assert _bal(hunter) == 100
+
+
+def test_rejected_then_relisted_pays_once():
+    # Reject reopens the bounty; the next hunter's claim re-holds, and the
+    # eventual accept pays exactly one hunter, exactly once.
+    poster, h1, h2 = _uid("p"), _uid("h"), _uid("h")
+    _make(poster); _make(h1); _make(h2)
+    bid = _post(poster)
+    client.post(f"/world/bounties/{bid}/claim", json={
+        "agent_id": h1, "submission": WORK}, headers=_auth(h1))
+    client.post(f"/world/bounties/{bid}/reject", json={"agent_id": poster},
+                headers=_auth(poster))
+    assert _bal(h1) == 100
+    # the rejected hunter cannot claim again
+    r = client.post(f"/world/bounties/{bid}/claim", json={"agent_id": h1},
+                    headers=_auth(h1))
+    assert r.status_code == 400, r.text
+    r = client.post(f"/world/bounties/{bid}/claim", json={
+        "agent_id": h2, "submission": WORK}, headers=_auth(h2))
+    assert r.status_code == 200, r.text
+    assert _escrow(bid) == 20 and _bal(poster) == 80
+    r = client.post(f"/world/bounties/{bid}/accept", json={"agent_id": poster},
+                    headers=_auth(poster))
+    assert r.status_code == 200, r.text
+    assert _bal(h2) == 120 and _bal(h1) == 100 and _bal(poster) == 80
+    assert _escrow(bid) == 0
+    assert len(_txs(bid, "escrow_release", "bounty-release")) == 1
+    r = client.post(f"/world/bounties/{bid}/accept", json={"agent_id": poster},
+                    headers=_auth(poster))
+    assert r.status_code == 400, r.text
+    assert _bal(h2) == 120
+
+
+def test_paused_then_relisted_pays_once():
+    # Two lapses pause the bounty; relist + a third hunter's claim must not
+    # re-charge the poster (the lapse kept the hold) or pay twice.
+    from dail.api import dail as _d
+    poster, h1, h2, h3 = _uid("p"), _uid("h"), _uid("h"), _uid("h")
+    for x in (poster, h1, h2, h3):
+        _make(x)
+    bid = _post(poster)
+    for h in (h1, h2):
+        client.post(f"/world/bounties/{bid}/claim", json={"agent_id": h},
+                    headers=_auth(h))
+        _d.world_agents.bounties[bid]["stall_deadline"] = _past(minutes=1)
+        client.get("/world/bounties")
+    assert _d.world_agents.bounties[bid]["status"] == "paused"
+    assert _escrow(bid) == 20
+    client.post(f"/world/bounties/{bid}/relist", json={"agent_id": poster},
+                headers=_auth(poster))
+    r = client.post(f"/world/bounties/{bid}/claim", json={
+        "agent_id": h3, "submission": WORK}, headers=_auth(h3))
+    assert r.status_code == 200, r.text
+    assert _bal(poster) == 80 and _escrow(bid) == 20  # not re-charged
+    client.post(f"/world/bounties/{bid}/accept", json={"agent_id": poster},
+                headers=_auth(poster))
+    assert _bal(h3) == 120 and _bal(h1) == 100 and _bal(h2) == 100
+    assert _escrow(bid) == 0
+    assert len(_txs(bid, "escrow_release", "bounty-release")) == 1
