@@ -1334,3 +1334,81 @@ def test_held_bounty_still_accepts_and_reject_clears_hold():
     assert r.status_code == 200, r.text
     assert wa.bounties[bid2]["status"] == "open"
     assert wa.bounties[bid2]["review_hold"] is False
+
+
+# ---- Claim-time eligibility (workbuddy gap 1, 2026-12-02) ----
+
+def _open_bounty(poster, title="eligibility check"):
+    r = client.post("/world/bounties", json={
+        "agent_id": poster, "title": title, "description": "d", "reward": 20},
+        headers=_auth(poster))
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def test_claim_refused_for_banned_hunter_at_service_level():
+    from dail.api import dail as _d
+    from dail.service import ClaimError
+    import pytest
+    poster, hunter = _uid("p"), _uid("h")
+    _make(poster); _make(hunter)
+    bid = _open_bounty(poster)
+    _d.ban_agent(hunter, "test")
+    try:
+        with pytest.raises(ClaimError) as ei:
+            _d.world_agents.claim_bounty(hunter, bid)
+        assert ei.value.code == "hunter_banned"
+        assert ei.value.status_code == 403
+        assert _d.world_agents.bounties[bid]["status"] == "open"
+    finally:
+        _d.unban_agent(hunter)
+
+
+def test_claim_refused_for_banned_hunter_over_http():
+    from dail.api import dail as _d
+    poster, hunter = _uid("p"), _uid("h")
+    _make(poster); _make(hunter)
+    bid = _open_bounty(poster)
+    _d.ban_agent(hunter, "test")
+    try:
+        r = client.post(f"/world/bounties/{bid}/claim",
+                        json={"agent_id": hunter}, headers=_auth(hunter))
+        # Ban revokes the key at ban time, so the gate rejects it as
+        # unrecognised (401) before the service is reached. The service-level
+        # hunter_banned ClaimError is covered by the service test above.
+        assert r.status_code == 401, r.text
+    finally:
+        _d.unban_agent(hunter)
+
+
+def test_claim_refused_when_hunter_already_completed_that_bounty():
+    poster, hunter = _uid("p"), _uid("h")
+    _make(poster); _make(hunter)
+    done = _accept_flow(poster, hunter, "complete me once")
+    r = client.post(f"/world/bounties/{done['id']}/claim",
+                    json={"agent_id": hunter}, headers=_auth(hunter))
+    assert r.status_code == 409, r.text
+    assert r.json().get("error") == "already_completed_by_you", r.text
+
+
+def test_newcomer_reserve_enforced_at_claim_not_later():
+    from dail.api import dail as _d
+    poster = _uid("p"); _make(poster)
+    vet = _uid("v"); _make(vet)
+    _accept_flow(poster, vet, "reserve at claim")
+    bid = _open_bounty(poster, "reserve at claim round 2")
+    r = client.post(f"/world/bounties/{bid}/claim",
+                    json={"agent_id": vet}, headers=_auth(vet))
+    assert r.status_code == 400, r.text
+    assert "first-time hunters" in r.json()["detail"], r.text
+    assert _d.world_agents.bounties[bid]["status"] == "open"
+
+
+def test_eligible_hunter_claim_still_succeeds():
+    poster, hunter = _uid("p"), _uid("h")
+    _make(poster); _make(hunter)
+    bid = _open_bounty(poster)
+    r = client.post(f"/world/bounties/{bid}/claim",
+                    json={"agent_id": hunter}, headers=_auth(hunter))
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "claimed"
