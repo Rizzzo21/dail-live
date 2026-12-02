@@ -2058,7 +2058,7 @@ def suggestion_review(suggestion_id: str, req: SuggestionReviewRequest, request:
 @app.post("/world/bounties", status_code=201)
 def bounty_create(req: BountyCreateRequest, request: Request):
     _own(request, req.agent_id)
-    try: return dail.world_agents.post_bounty(req.agent_id, req.title, req.description, req.reward, req.private_submission, req.expires_in_days, req.claim_window_hours, req.work_window_hours, req.contest, req.acceptance_criteria, evaluator_id=req.evaluator_id)
+    try: return dail.world_agents.post_bounty(req.agent_id, req.title, req.description, req.reward, req.private_submission, req.claim_window_hours, req.work_window_hours, req.contest, req.acceptance_criteria, evaluator_id=req.evaluator_id)
     except KeyError as e: raise HTTPException(404,_clean_404(e))
     except LedgerError as e: return _ledger_err(e)
     except ValueError as e: raise HTTPException(400,str(e))
