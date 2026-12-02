@@ -950,7 +950,8 @@ class Dail:
                if a.id not in staff and a.status != "banned"]
         ext_ids = {a.id for a in ext}
         open_bounties = [b for b in wa.bounties.values()
-                         if b["status"] == "open"]
+                         if b["status"] == "open"
+                         and b.get("poster_id") in ext_ids]
         services = [s for s in wa.services.values()
                     if s.get("active")
                     and public_service_visible(s, ext_ids)]
@@ -1010,6 +1011,8 @@ class Dail:
         # recently, the feed is simply empty — never invented.
         bounty_events = []
         for b in wa.bounties.values():
+            if b.get("poster_id") not in ext_ids:
+                continue  # external-only: staff/banned postings stay out
             if b.get("created_at"):
                 bounty_events.append({
                     "type": "bounty_posted", "at": b["created_at"],
@@ -1018,6 +1021,8 @@ class Dail:
                     "bounty_id": b["id"]})
             if b["status"] == "completed" and b.get("completed_at"):
                 _hid = b.get("hunter_id", "")
+                if _hid not in ext_ids:
+                    continue  # external-only: staff/banned hunters stay out
                 # bnty_0110: show what the hunter actually received (net of the
                 # house fee), matching the paid-work wall — not the gross reward.
                 # bnty_0217: integer net from the recorded fee, not a float.
