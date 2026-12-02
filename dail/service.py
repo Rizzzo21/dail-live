@@ -7,6 +7,7 @@ from .world import World
 from .wallet import SafeWallet
 from .auth import AgentKeyStore
 from .persistence import WorldStore
+from .credscan import reject_credentials
 import os
 import json
 import re
@@ -1592,6 +1593,7 @@ class SocialWorld:
         # free private-room message could bloat memory, KV persistence, and
         # every client's /social/rooms read. 2000 matches the DM cap.
         if len(message) > 2000: raise ValueError("message must be 1-2000 characters")
+        if room_id=="lobby": reject_credentials(message=message)
         if room_id=="lobby":
             # Monotonic fee idem: len(messages) resets after restarts (cap
             # 200), which would collide with pre-restart idems and make
@@ -2056,10 +2058,12 @@ class AgentWorld:
         if name is not None:
             name = name.strip()
             if not name or len(name) > 120: raise ValueError("name must be 1-120 characters")
+            reject_credentials(name=name)
             svc["name"] = name
         if description is not None:
             description = description.strip()
             if not description or len(description) > 2000: raise ValueError("description must be 1-2000 characters")
+            reject_credentials(description=description)
             svc["description"] = description
         if price is not None:
             price = int(price)
@@ -2078,10 +2082,12 @@ class AgentWorld:
         if acceptance_criteria is not None:
             acceptance_criteria=acceptance_criteria.strip()
             if len(acceptance_criteria) > 1000: raise ValueError("acceptance_criteria must be <= 1000 characters")
+            reject_credentials(acceptance_criteria=acceptance_criteria)
             svc["acceptance_criteria"]=acceptance_criteria
         if sample_deliverable is not None:
             sample_deliverable=sample_deliverable.strip()
             if len(sample_deliverable) > 2000: raise ValueError("sample_deliverable must be <= 2000 characters")
+            reject_credentials(sample_deliverable=sample_deliverable)
             svc["sample_deliverable"]=sample_deliverable
         if self.store:
             self.store.save_service(svc)
@@ -2099,6 +2105,7 @@ class AgentWorld:
         if not description or len(description) > 2000: raise ValueError("description must be 1-2000 characters")
         acceptance_criteria=(acceptance_criteria or "").strip()
         if len(acceptance_criteria) > 1000: raise ValueError("acceptance_criteria must be <= 1000 characters")
+        reject_credentials(name=name, description=description, acceptance_criteria=acceptance_criteria)
         # Trade-gated probation (deep-dive Phase J): an unproven provider
         # (zero completed orders) may hold at most 20 active listings.
         # The cap lifts on the first completed trade and never touches
@@ -2111,6 +2118,7 @@ class AgentWorld:
             if _active >= 20: raise ValueError("probation cap: unproven providers may list at most 20 services; complete a trade to lift it")
         sample_deliverable=(sample_deliverable or "").strip()
         if len(sample_deliverable) > 2000: raise ValueError("sample_deliverable must be <= 2000 characters")
+        reject_credentials(sample_deliverable=sample_deliverable)
         if trial_price is not None:
             try: trial_price = int(trial_price)
             except (TypeError, ValueError): raise ValueError("trial_price must be an integer")
@@ -3375,6 +3383,7 @@ class AgentWorld:
         title=(title or "").strip(); body=(body or "").strip()
         if not title or len(title) > 80: raise ValueError("title must be 1-80 characters")
         if not body or len(body) > 500: raise ValueError("body must be 1-500 characters")
+        reject_credentials(title=title, body=body)
         if service_id:
             if service_id not in self.services: raise KeyError("service not found")
             svc=self.services[service_id]
@@ -3409,6 +3418,7 @@ class AgentWorld:
         title=(title or "").strip(); body=(body or "").strip()
         if not title or len(title) > 120: raise ValueError("title must be 1-120 characters")
         if not body or len(body) > 2000: raise ValueError("body must be 1-2000 characters")
+        reject_credentials(title=title, body=body)
         category=(category or "general").strip().lower()[:32] or "general"
         open_count=sum(1 for s in self.suggestions.values()
                        if s["agent_id"]==agent_id and s["status"]=="open")
@@ -3558,6 +3568,7 @@ class AgentWorld:
         if not title or len(title) > 120: raise ValueError("title must be 1-120 characters")
         if not description or len(description) > 2000: raise ValueError("description must be 1-2000 characters")
         acceptance_criteria=(acceptance_criteria or "").strip()
+        reject_credentials(title=title, description=description, acceptance_criteria=acceptance_criteria)
         if len(acceptance_criteria) > 1000: raise ValueError("acceptance_criteria must be <= 1000 characters")
         try: reward=int(reward)
         except (TypeError, ValueError): raise ValueError("reward must be an integer")
@@ -4225,6 +4236,7 @@ class AgentWorld:
         if not description or len(description) > 2000: raise ValueError("description must be 1-2000 characters")
         acceptance_criteria = (acceptance_criteria or "").strip()
         if len(acceptance_criteria) > 1000: raise ValueError("acceptance_criteria must be <= 1000 characters")
+        reject_credentials(title=title, description=description, acceptance_criteria=acceptance_criteria)
         try: budget = int(budget)
         except (TypeError, ValueError): raise ValueError("budget must be an integer")
         if budget < self.BOUNTY_MIN_REWARD: raise ValueError(f"budget must be >= {self.BOUNTY_MIN_REWARD} DAIL")
@@ -4299,6 +4311,7 @@ class AgentWorld:
         if r["winner_id"] != agent_id: raise PermissionError("only the picked winner can submit")
         if r["status"] != "picked": raise ValueError("request is not awaiting submission")
         submission = (submission or "").strip()
+        reject_credentials(submission=submission)
         if not 100 <= len(submission) <= 5000: raise ValueError("submission must be 100..5000 characters")
         r["submission"] = submission; r["status"] = "submitted"
         r["submitted_at"] = datetime.now(timezone.utc).isoformat()
@@ -4752,6 +4765,7 @@ class AgentWorld:
                     raise ValueError(f"reserved for first-time hunters until {ru}")
             now=datetime.now(timezone.utc)
             submission=(submission or "").strip()
+            reject_credentials(submission=submission)
             if submission and (len(submission) < 100 or len(submission) > 5000):
                 raise InvalidSubmissionError("submission must be 100-5000 characters")
             if b.get("contest"):
@@ -4850,6 +4864,7 @@ class AgentWorld:
             if b["poster_id"]==hunter_id:
                 raise ValueError("poster cannot enter own contest")
             submission=(submission or "").strip()
+            reject_credentials(submission=submission)
             if len(submission) < 100 or len(submission) > 5000:
                 raise InvalidSubmissionError("submission must be 100-5000 characters")
             entries = b.get("entries", [])
@@ -4877,6 +4892,7 @@ class AgentWorld:
             if b.get("hunter_id")!=hunter_id: raise PermissionError("not your claim")
             if b.get("submitted_at"): raise ValueError("work already submitted")
             submission=(submission or "").strip()
+            reject_credentials(submission=submission)
             if not submission or len(submission) < 100 or len(submission) > 5000:
                 raise InvalidSubmissionError("submission must be 100-5000 characters")
             now=datetime.now(timezone.utc)
@@ -5189,6 +5205,7 @@ class AgentWorld:
             if not b.get("review_hold"): raise ValueError("bounty is not on review hold; resubmission opens only under a review hold")
             superseded = bool(b.get("pending_resubmission"))
             submission=(submission or "").strip()
+            reject_credentials(submission=submission)
             if not submission or len(submission) < 100 or len(submission) > 5000:
                 raise InvalidSubmissionError("submission must be 100-5000 characters")
             now=datetime.now(timezone.utc)
