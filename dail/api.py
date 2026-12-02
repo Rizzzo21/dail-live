@@ -152,7 +152,8 @@ _CUSTOM_AUTH = {("POST", "/payments/webhook"), ("POST", "/stripe/webhook"),
                 ("POST", "/customers/me/checkout")}
 _CUSTOM_AUTH_PREFIXES = ("/customers/me/tasks/",)
 # Admin-only:
-_ADMIN_EXACT = {"/observatory/events", "/payments/announce", "/world/tick"}
+_ADMIN_EXACT = {"/observatory/events", "/payments/announce", "/world/tick",
+                "/runtime/tick", "/runtime/scheduler/tick"}
 _ADMIN_PREFIXES = ("/admin/", "/safe/keys/")
 
 
@@ -191,9 +192,18 @@ def _classify(method: str, path: str) -> str:
     return "agent"
 
 
+def _secret_eq(provided: str | None, expected: str) -> bool:
+    """Constant-time compare of two secrets. Encodes to bytes first:
+    hmac.compare_digest on str raises TypeError for non-ASCII input, so a
+    header with a non-ASCII admin key used to crash the auth gate (500)
+    instead of being rejected."""
+    return hmac.compare_digest((provided or "").encode("utf-8"),
+                               expected.encode("utf-8"))
+
+
 def _admin_ok(provided: str | None) -> bool:
     admin_key = os.getenv("DAIL_ADMIN_KEY", "")
-    return bool(admin_key) and hmac.compare_digest(provided or "", admin_key)
+    return bool(admin_key) and _secret_eq(provided, admin_key)
 
 
 def _client_ip(request: Request) -> str:
@@ -277,7 +287,7 @@ def _bouncer_ok(provided: str | None) -> bool:
     secret from DAIL_ADMIN_KEY so the automated bouncer never holds full
     admin power (least privilege)."""
     bouncer_key = os.getenv("DAIL_BOUNCER_KEY", "")
-    return bool(bouncer_key) and hmac.compare_digest(provided or "", bouncer_key)
+    return bool(bouncer_key) and _secret_eq(provided, bouncer_key)
 
 
 def _require_admin(request: Request):

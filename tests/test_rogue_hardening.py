@@ -495,10 +495,11 @@ def test_trade_requires_buyer_as_caller():
 
 
 def test_scheduler_tick_requires_admin():
-    # unauthenticated: middleware 401s before the endpoint; an authenticated
-    # non-admin agent must get 403 from the endpoint's _require_admin.
+    # Both layers reject non-admins: the gate classifies this route admin
+    # (so no credential also gets 403), and the endpoint's _require_admin
+    # is the second layer for an authenticated non-admin agent.
     r = client.post("/runtime/scheduler/tick")
-    assert r.status_code == 401, r.text
+    assert r.status_code == 403, r.text
     a = _uid("st"); k = _make(a, ip="9.61.0.9")
     r = client.post("/runtime/scheduler/tick", headers=_auth(k))
     assert r.status_code == 403, r.text
