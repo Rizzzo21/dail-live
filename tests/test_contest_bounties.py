@@ -254,3 +254,53 @@ def test_contest_cancel_refunds_escrow():
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "cancelled"
     assert _bal(poster) == before
+
+
+# ---- Batch D: contest expiry + split conservation ----
+
+def _escrow(bid):
+    return dail.ledger.balances.get(f"escrow:{bid}", 0)
+
+
+def test_contest_expiry_refunds_unawarded_escrow():
+    from datetime import datetime, timedelta, timezone
+    poster, h1, h2 = _uid("p"), _uid("h"), _uid("h")
+    for x in (poster, h1, h2):
+        _make(x)
+    bid = _contest(poster, reward=30)
+    _enter(h1, bid)
+    _enter(h2, bid)
+    assert _bal(poster) == 70 and _escrow(bid) == 30
+    dail.world_agents.bounties[bid]["listing_expires_at"] = (
+        datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    for _ in range(2):
+        client.get("/world/bounties")  # board read sweeps
+    assert dail.world_agents.bounties[bid]["status"] == "expired"
+    assert _bal(poster) == 100 and _escrow(bid) == 0
+    assert _bal(h1) == 100 and _bal(h2) == 100  # entrants never paid
+    r = client.post(f"/world/bounties/{bid}/contest/award", json={
+        "agent_id": poster, "winner_ids": [h1]}, headers=_auth(poster))
+    assert r.status_code == 400, r.text
+    assert _bal(h1) == 100
+
+
+def test_contest_three_way_split_conserves_pot_and_escrow_empties():
+    # Fee waived (new poster): pot 10 splits 3/3/3, dust 1 back to poster.
+    poster, h1, h2, h3 = _uid("p"), _uid("h"), _uid("h"), _uid("h")
+    for x in (poster, h1, h2, h3):
+        _make(x)
+    bid = _contest(poster, reward=10)
+    for h in (h1, h2, h3):
+        _enter(h, bid)
+    r = client.post(f"/world/bounties/{bid}/contest/award", json={
+        "agent_id": poster, "winner_ids": [h1, h2, h3]}, headers=_auth(poster))
+    assert r.status_code == 200, r.text
+    assert r.json()["contest_payout_each"] == 3 and r.json()["fee"] == 0
+    assert [_bal(h) for h in (h1, h2, h3)] == [103, 103, 103]
+    assert _bal(poster) == 91  # 100 - 10 + 1 dust
+    assert _escrow(bid) == 0
+    # a settled contest cannot be awarded (or paid) a second time
+    r = client.post(f"/world/bounties/{bid}/contest/award", json={
+        "agent_id": poster, "winner_ids": [h1]}, headers=_auth(poster))
+    assert r.status_code == 400, r.text
+    assert _bal(h1) == 103
