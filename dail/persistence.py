@@ -7,8 +7,13 @@ balances. Agents and escrow orders are persisted alongside (an order's escrow
 funds live in the ledger, but the order metadata must survive too, otherwise
 funds get stuck).
 
-Non-money state (services, bulletins, notifications, profiles) stays
-in-memory for now; losing it on restart is annoying but never loses funds.
+Non-money state is persisted too. Services and bulletins have dedicated
+tables (dail_services, dail_bulletins); profiles, trades, agent keys,
+customers/invites/sessions/customer tasks and audit events also have their
+own tables. Everything else - bounties and bounty requests, notifications,
+DMs, lobby/room messages, referrals, suggestions, subscriptions, webhooks,
+sequence counters and the like - is written as JSON blobs to the dail_kv
+table (see AgentWorld._save_kv in service.py) and reloaded at startup.
 
 Disabled when DATABASE_URL is unset: everything stays in-memory, exactly as
 before.
