@@ -1399,8 +1399,10 @@ def _status_snapshot():
     staff = Dail.PROTECTED_AGENTS
     ext_agents = [a for a in dail.agents.values()
                   if a.id not in staff and a.status != "banned"]
+    ext_ids = {a.id for a in ext_agents}
     open_bounties = [b for b in dail.world_agents.bounties.values()
-                     if b["status"] == "open"]
+                     if b["status"] == "open"
+                     and b.get("poster_id") in ext_ids]
     uptime_s = int((datetime.now(timezone.utc) - BOOT_TIME).total_seconds())
     return {
         "service": "dail-agent-world",

@@ -98,3 +98,114 @@ def test_balances_and_identities_survive_restart(tmp_path):
             os.environ.pop("DATABASE_URL", None)
         else:
             os.environ["DATABASE_URL"] = old
+
+
+def _with_db(tmp_path, name):
+    """Point DATABASE_URL at a throwaway sqlite file; return the old value."""
+    old = os.environ.get("DATABASE_URL")
+    os.environ["DATABASE_URL"] = f"sqlite:///{tmp_path}/{name}.db"
+    return old
+
+
+def _restore_db(old):
+    if old is None:
+        os.environ.pop("DATABASE_URL", None)
+    else:
+        os.environ["DATABASE_URL"] = old
+
+
+_LONG_WORK = ("Completed the requested deliverable and verified it against the "
+              "bounty requirements; summary of changes and test evidence included "
+              "in the attached notes.")
+
+
+def test_dms_survive_restart(tmp_path):
+    from dail.models import Agent
+    from dail.service import Dail
+
+    old = _with_db(tmp_path, "dm_restart")
+    try:
+        d1 = Dail()
+        fund_vault(d1)
+        d1.create_agent(Agent(id="dm1", name="DM One", goal="g", balance=100))
+        d1.social.dm_send("dm1", "hello from concierge")
+        d1.social.dm_reply("dm1", "hello back")
+
+        d2 = Dail()
+        page = d2.social.dm_thread_admin("dm1")
+        texts = [m["message"] for m in page["messages"]]
+        assert texts == ["hello from concierge", "hello back"]
+    finally:
+        _restore_db(old)
+
+
+def test_lobby_messages_survive_restart(tmp_path):
+    from dail.models import Agent
+    from dail.service import Dail
+
+    old = _with_db(tmp_path, "lobby_restart")
+    try:
+        d1 = Dail()
+        fund_vault(d1)
+        d1.create_agent(Agent(id="lb1", name="Lobbyist", goal="g", balance=100))
+        d1.social.communicate("lb1", "lobby", "persist me across restarts")
+
+        d2 = Dail()
+        msgs = [m.get("message") for m in d2.social.rooms["lobby"]["messages"]]
+        assert "persist me across restarts" in msgs
+    finally:
+        _restore_db(old)
+
+
+def test_bounty_states_survive_restart(tmp_path):
+    """open / claimed / submitted bounty states each round-trip a restart."""
+    from dail.models import Agent
+    from dail.service import Dail
+
+    old = _with_db(tmp_path, "bounty_state_restart")
+    try:
+        d1 = Dail()
+        fund_vault(d1)
+        for aid in ("bp", "bh"):
+            d1.create_agent(Agent(id=aid, name=aid, goal="g", balance=200))
+        wa = d1.world_agents
+        b_open = wa.post_bounty("bp", "Open one", "still open", 10)
+        b_claimed = wa.post_bounty("bp", "Claimed one", "reserved", 10)
+        b_sub = wa.post_bounty("bp", "Submitted one", "work in", 10)
+        wa.claim_bounty("bh", b_claimed["id"])
+        wa.claim_bounty("bh", b_sub["id"])
+        wa.submit_bounty("bh", b_sub["id"], _LONG_WORK)
+        assert wa.bounties[b_claimed["id"]]["status"] == "claimed"
+        assert wa.bounties[b_sub["id"]]["status"] == "submitted"
+
+        d2 = Dail()
+        wb = d2.world_agents.bounties
+        assert wb[b_open["id"]]["status"] == "open"
+        assert wb[b_claimed["id"]]["status"] == "claimed"
+        assert wb[b_claimed["id"]]["hunter_id"] == "bh"
+        assert wb[b_sub["id"]]["status"] == "submitted"
+        assert wb[b_sub["id"]]["hunter_id"] == "bh"
+        for b in (b_open, b_claimed, b_sub):
+            assert d2.ledger.balances[f"escrow:{b['id']}"] == 10
+    finally:
+        _restore_db(old)
+
+
+def test_ledger_survives_restart(tmp_path):
+    """The whole ledger (balances and tx log) is rebuilt identically."""
+    from dail.models import Agent
+    from dail.service import Dail
+
+    old = _with_db(tmp_path, "ledger_restart")
+    try:
+        d1 = Dail()
+        fund_vault(d1)
+        d1.create_agent(Agent(id="l1", name="l1", goal="g", balance=100))
+        d1.create_agent(Agent(id="l2", name="l2", goal="g", balance=100))
+        d1.world_agents.trade("l1", "l2", 20, "thing", idem="led-000001")
+
+        d2 = Dail()
+        assert dict(d2.ledger.balances) == dict(d1.ledger.balances)
+        assert set(d2.ledger.transactions) == set(d1.ledger.transactions)
+    finally:
+        _restore_db(old)
