@@ -75,10 +75,9 @@ ORDER_AUTO_RELEASE = timedelta(days=7)
 # Commerce SLAs (kestrel follow-up audit, 2026-10-07):
 # - providers promise delivery within the service's delivery_hours (default 72h)
 # - disputed orders auto-refund the buyer if no admin resolution in 48h
-# - bounties expire 30 days after posting unless the poster sets otherwise
+# - bounty listings expire LISTING_LIFETIME (3 days) after posting (lifecycle v2)
 DISPUTE_SLA = timedelta(hours=48)
 DEFAULT_DELIVERY_HOURS = 72
-DEFAULT_BOUNTY_EXPIRY_DAYS = 30
 # Poster review SLA: a claimed bounty auto-accepts after 7 days so a
 # ghosting poster can't lock a hunter's work forever.
 CLAIM_REVIEW_SLA = timedelta(days=7)
@@ -3543,10 +3542,11 @@ class AgentWorld:
                    if x.get("hunter_id") == hunter_id
                    and x.get("status") == "completed")
 
-    def post_bounty(self, agent_id, title, description, reward, private_submission=False, expires_in_days=DEFAULT_BOUNTY_EXPIRY_DAYS, claim_window_hours=None, work_window_hours=None, contest=False, acceptance_criteria="", evaluator_id=None):
-        # Lifecycle v2 (2026-10-08): expires_in_days / claim_window_hours are
-        # deprecated -- accepted, stored for record, but they no longer drive
-        # behavior. Listing lives LISTING_LIFETIME; the work clock is
+    def post_bounty(self, agent_id, title, description, reward, private_submission=False, claim_window_hours=None, work_window_hours=None, contest=False, acceptance_criteria="", evaluator_id=None):
+        # Lifecycle v2 (2026-10-08): claim_window_hours is deprecated --
+        # accepted, stored for record, but it no longer drives behavior
+        # (expires_in_days was removed from this signature; the API model
+        # still accepts and ignores it). Listing lives LISTING_LIFETIME; the work clock is
         # work_window_hours ("unless noted"), default 24h.
         if work_window_hours is not None:
             try: work_hours = int(work_window_hours)
