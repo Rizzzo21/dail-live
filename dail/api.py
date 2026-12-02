@@ -3522,7 +3522,12 @@ def runtime_resume(agent_id: str, request: Request):
     except KeyError as e: raise HTTPException(404,_clean_404(e))
 
 @app.post("/runtime/tick")
-def runtime_tick():
+def runtime_tick(request: Request):
+    # SECURITY FIX (authz audit): tick() advances every active agent and
+    # returns each one's full observation (goal, memory, inbox). It had no
+    # check, so any agent key could read all other agents' private runtime
+    # state. Admin only, like /world/tick and /runtime/scheduler/tick.
+    _require_admin(request)
     return agent_runtime.tick()
 
 
