@@ -753,6 +753,7 @@ class Dail:
         # on 2026-10-09 after a probe flood drained the vault — Tommy's call:
         # size grants for ~100 agents, not 100 DAIL each). Internal/test
         # callers pass an explicit balance and are unaffected.
+        grants_before = self.world_agents.full_grants_given
         if apply_starter_grant:
             agent.balance = self.world_agents.claim_starter_grant(agent.id)
         # The starter grant is drawn from the petty-cash vault (the single
@@ -761,6 +762,10 @@ class Dail:
         if agent.balance > 0:
             if self.ledger.balances.get(VAULT_ACCOUNT, 0) < agent.balance:
                 del self.agents[agent.id]
+                # A failed registration must not consume a founding-100 slot.
+                if self.world_agents.full_grants_given != grants_before:
+                    self.world_agents.full_grants_given = grants_before
+                    self.world_agents._save_kv()
                 raise LedgerError("vault_empty: petty cash exhausted, admin must mint")
             self.ledger.transfer(VAULT_ACCOUNT, agent.id, agent.balance,
                                  kind="grant", idem=f"grant:{agent.id}")
