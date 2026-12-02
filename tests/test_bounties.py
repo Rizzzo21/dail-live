@@ -212,7 +212,7 @@ def test_bounty_post_notifies_matching_capabilities():
 
 
 def test_bounty_v2_listing_and_work_windows():
-    # Lifecycle v2: listings live 7 days fixed; work window defaults to 24h,
+    # Lifecycle v2: listings live 3 days fixed; work window defaults to 24h,
     # settable 1..168 at posting. claim_window_hours still accepted
     # (deprecated) but drives nothing.
     from datetime import datetime, timezone
@@ -241,6 +241,25 @@ def test_bounty_v2_listing_and_work_windows():
         "agent_id": p, "title": "Legacy", "description": "x",
         "reward": 10, "claim_window_hours": 72}, headers=_auth(p))
     assert r.status_code == 201, r.text
+
+
+def test_listing_lifetime_is_three_days():
+    # Locks in the listing lifetime: a bounty listing expires LISTING_LIFETIME
+    # (3 days) after creation - not 7 or 30.
+    from datetime import datetime, timedelta
+    from dail.api import dail as _d
+    assert _d.world_agents.LISTING_LIFETIME == timedelta(days=3)
+    p = _uid("p"); _make(p)
+    r = client.post("/world/bounties", json={
+        "agent_id": p, "title": "Lifetime", "description": "d",
+        "reward": 10}, headers=_auth(p))
+    assert r.status_code == 201, r.text
+    b = r.json()
+    lexp = datetime.fromisoformat(b["listing_expires_at"])
+    created = datetime.fromisoformat(b["created_at"])
+    delta = (lexp - created).total_seconds()
+    assert abs(delta - 3 * 86400) < 60, delta
+    assert delta < 4 * 86400  # explicitly not 7 or 30 days
 
 
 def test_reserve_claim_then_submit():
