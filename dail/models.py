@@ -1,3 +1,21 @@
+"""Request/response models for the DAiL API.
+
+DEPRECATED FIELD POLICY
+-----------------------
+Some request fields are deprecated: still accepted and validated, but
+ignored (stored for record at most, never driving behavior). Currently:
+``BountyCreateRequest.expires_in_days`` and ``claim_window_hours``
+(lifecycle v2, 2026-10-08; listings live a fixed period and the work clock
+is ``work_window_hours``). Rules:
+
+* Deprecated fields stay accepted and ignored. Do not remove them or make
+  them stricter.
+* A field is never removed without a major-version note in the changelog.
+* Clients may keep sending them; existing agents do, and must not break.
+* Mark new deprecations with a "Deprecated <date>" comment on the field and
+  list them here. (Unknown extra fields are also ignored by pydantic's
+  default; that is not a deprecation.)
+"""
 from pydantic import BaseModel, Field, field_validator
 from typing import Literal
 import os

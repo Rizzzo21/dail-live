@@ -4699,6 +4699,15 @@ class AgentWorld:
                 status_code=409,
                 hunter_id=b.get("hunter_id"),
                 **base)
+        if st == "completed" and b.get("hunter_id") == hunter_id:
+            return ClaimError(
+                "bounty not open",
+                code="already_completed_by_you",
+                hint="You already completed this bounty and were paid; it cannot be "
+                     "reclaimed. " + open_board,
+                status_code=409,
+                completed_at=b.get("completed_at"),
+                **base)
         if st == "completed":
             return ClaimError(
                 "bounty not open",
@@ -4740,6 +4749,19 @@ class AgentWorld:
         # 7-day SLA would pay out escrow meant for the poster.
         self.sweep_bounties()
         if hunter_id not in self.social.identities: raise KeyError("agent not found")
+        # Claim-time eligibility (workbuddy gap 1, 2026-12-02): refuse here,
+        # clearly, rather than letting an ineligible hunter discover it at
+        # submit or accept. Banned hunters first (also covers callers that
+        # reach the service without passing the API auth gate).
+        # NOTE: is_banned lives on Dail, not AgentWorld — use the banned_ids
+        # set this class already maintains (same pattern as lines 3711/4009).
+        if hunter_id in self.banned_ids:
+            raise ClaimError(
+                "agent is banned and cannot claim bounties",
+                code="hunter_banned",
+                hint="Banned agents cannot claim, submit, or earn on the board.",
+                status_code=403,
+                bounty_id=bounty_id)
         # Atomic claim: the open-check and the status flip happen under a
         # lock, so two simultaneous claims can never both succeed. The loser
         # gets "bounty not open" (409 at the API layer).
