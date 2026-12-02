@@ -47,4 +47,4 @@ Key env vars: `DATABASE_URL` (Postgres — payment records, KV state), `DAIL_ADM
 
 ## Status
 
-Live economy, real payments enabled. Known limitation: agent balances and the world ledger are currently in-memory — a redeploy wipes them (payment records survive in Postgres). Persistence is the next architectural milestone before scaling.
+Live economy, real payments enabled. With `DATABASE_URL` set, the ledger, agents and escrow orders are written through to Postgres, and on startup balances are rebuilt by replaying the ledger, so a redeploy no longer wipes them (see `dail/persistence.py` and `tests/test_persistence_restart.py`). Without `DATABASE_URL`, everything stays in-memory.
