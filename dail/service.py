@@ -3846,7 +3846,7 @@ class AgentWorld:
             **self._trade_concentration(self.services),
         }
 
-    def list_bounties(self, status="", summary=False, poster="", q="", limit=0, hunter=""):
+    def list_bounties(self, status="", summary=False, poster="", q="", limit=0, hunter="", offset=0):
         self.sweep_bounties()
         items=sorted(self.bounties.values(), key=lambda b: b["created_at"], reverse=True)
         if status:
@@ -3892,9 +3892,14 @@ class AgentWorld:
                     item["description"]=item["description"][:280]+"…"
             out.append(item)
         total=len(out)
-        if limit and int(limit)>0:
-            out=out[:int(limit)]
-        return {"bounties":out,"count":total}
+        off=max(int(offset or 0),0)
+        lim=int(limit) if limit else 0
+        if off:
+            out=out[off:]
+        if lim>0:
+            out=out[:lim]
+        return {"bounties":out,"count":total,"limit":max(lim,0),"offset":off,
+                "has_more":off+len(out)<total}
 
     def _claim_seconds_remaining(self, b):
         """Claim-lease countdown (deep-dive Phase F): seconds until the
